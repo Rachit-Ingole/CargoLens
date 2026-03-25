@@ -1,0 +1,33 @@
+# Python
+__pycache__/
+*.py[cod]
+venv/
+.env
+
+# Datasets & Large Models (Large Files)
+datasets/
+dataset/
+val_full/
+test/
+annotation/
+train_?
+model_weights/
+yolo*.pt
+
+# YOLO Runs/Output
+runs/
+*.log
+
+# Research/Old Scripts (Optional to ignore)
+diagnose_hang.py
+copy_remaining.py
+create_subset.py
+build_cache.py
+start_training.py
+convert_pidray_to_yolo.py
+setup_and_train.bat
+setup_env.bat
+
+# OS
+.DS_Store
+Thumbs.db

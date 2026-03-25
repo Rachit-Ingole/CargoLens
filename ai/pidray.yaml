@@ -1,0 +1,21 @@
+# PIDray dataset config for YOLO11
+# Using first 20K images from train folder
+
+path: C:/hackathon/tesseract/datasets/pidray
+train: images/train
+val: images/val
+
+nc: 12
+names:
+  0: Baton
+  1: Pliers
+  2: Hammer
+  3: Powerbank
+  4: Scissors
+  5: Wrench
+  6: Gun
+  7: Bullet
+  8: Knife
+  9: Handcuffs
+  10: Sprayer
+  11: Lighter
