@@ -20,6 +20,8 @@ import {
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
 import { Page, PredictResponse, ScanResult } from './types';
+import jsPDF from 'jspdf';
+import autoTable from 'jspdf-autotable';
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000';
 
@@ -463,13 +465,61 @@ function ResultsPage({ result, onNewScan }: { result: ScanResult; onNewScan: () 
   const hasDocument = Boolean(result.documentName);
 
   const handleDownloadReport = () => {
-    const reportBlob = new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' });
-    const reportUrl = URL.createObjectURL(reportBlob);
-    const link = document.createElement('a');
-    link.href = reportUrl;
-    link.download = `ciibs-report-${Date.now()}.json`;
-    link.click();
-    URL.revokeObjectURL(reportUrl);
+    const doc = new jsPDF();
+    const pageWidth = doc.internal.pageSize.getWidth();
+    
+    // Header
+    doc.setFontSize(22);
+    doc.setTextColor(200, 0, 0); 
+    doc.text('CIIBS Security Report', 14, 22);
+    
+    doc.setFontSize(10);
+    doc.setTextColor(100, 100, 100);
+    doc.text(`Inspection ID: CIIBS-2026-0325-X9`, 14, 30);
+    doc.text(`Date: ${new Date().toLocaleString()}`, 14, 36);
+
+    // Summary Box
+    doc.setDrawColor(200, 0, 0);
+    doc.setFillColor(255, 240, 240);
+    doc.rect(14, 42, pageWidth - 28, 25, 'FD');
+    
+    doc.setFontSize(14);
+    doc.setTextColor(200, 0, 0);
+    doc.text(`Risk Score: ${result.riskScore}/100 - ${riskLabel}`, 20, 52);
+    doc.setFontSize(10);
+    doc.setTextColor(0, 0, 0);
+    doc.text(`Harmful Items Detected: ${result.harmfulItems}`, 20, 60);
+
+    // Image
+    if (result.imageUrl && result.imageUrl.startsWith('data:image')) {
+      doc.addImage(result.imageUrl, 'PNG', 14, 75, pageWidth - 28, 110, undefined, 'FAST');
+    }
+
+    // Detections Table
+    autoTable(doc, {
+      startY: 195,
+      head: [['Detection', 'Confidence']],
+      body: result.detections.map(d => {
+        const match = d.match(/(.*)\s\((.*)\)/);
+        if (match) return [match[1], match[2]];
+        return [d, 'N/A'];
+      }),
+      theme: 'grid',
+      headStyles: { fillColor: [200, 0, 0] }
+    });
+
+    // Analyst Insight
+    const finalY = (doc as any).lastAutoTable.finalY + 10;
+    doc.setFontSize(12);
+    doc.setFont('helvetica', 'bold');
+    doc.text('Analyst Insight:', 14, finalY);
+    
+    doc.setFontSize(10);
+    doc.setFont('helvetica', 'normal');
+    const splitText = doc.splitTextToSize(result.insight, pageWidth - 28);
+    doc.text(splitText, 14, finalY + 7);
+
+    doc.save(`CIIBS-ScanReport-${Date.now()}.pdf`);
   };
 
   return (
