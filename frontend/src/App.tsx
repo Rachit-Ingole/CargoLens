@@ -3,7 +3,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { 
   ShieldAlert, 
   Upload, 
@@ -19,19 +19,9 @@ import {
   Activity
 } from 'lucide-react';
 import { motion, AnimatePresence } from 'motion/react';
-import { Page, ScanResult } from './types';
+import { Page, PredictResponse, ScanResult } from './types';
 
-// --- Mock Data ---
-const MOCK_RESULT: ScanResult = {
-  imageUrl: 'https://picsum.photos/seed/cargo-xray/800/400',
-  riskScore: 94,
-  detections: [
-    'Weapon-like shape detected (Lower Left)',
-    'Undeclared Electronics (Central Cluster)',
-    'Narcotics-like density (Organic Material Anomaly)'
-  ],
-  insight: 'The X-ray analysis revealed high-density metallic structures inconsistent with the declared "Textile Machinery" parts. Additionally, organic mass distribution suggests concealed biological or chemical substances within the structural cavities of the container.'
-};
+const API_BASE_URL = import.meta.env.VITE_API_BASE_URL ?? 'http://localhost:8000';
 
 const PROCESSING_STEPS = [
   "Uploading encrypted telemetry...",
@@ -45,18 +35,46 @@ export default function App() {
   const [currentPage, setCurrentPage] = useState<Page>('landing');
   const [isProcessing, setIsProcessing] = useState(false);
   const [processStep, setProcessStep] = useState(0);
-  const [uploadedImage, setUploadedImage] = useState<string | null>(null);
-  const [uploadedPdf, setUploadedPdf] = useState<string | null>(null);
+  const [uploadedImage, setUploadedImage] = useState<File | null>(null);
+  const [uploadedImageUrl, setUploadedImageUrl] = useState<string | null>(null);
+  const [uploadedPdf, setUploadedPdf] = useState<File | null>(null);
+  const [result, setResult] = useState<ScanResult | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [backendStatus, setBackendStatus] = useState<string>('Checking backend status...');
 
-  // Handle simulated processing
+  useEffect(() => {
+    let mounted = true;
+    const checkHealth = async () => {
+      try {
+        const response = await fetch(`${API_BASE_URL}/health`);
+        if (!response.ok) {
+          throw new Error('Backend unavailable');
+        }
+        const data = await response.json();
+        if (mounted) {
+          const modelReady = data.model_weights_exists ? 'Model ready' : 'Model weights missing';
+          setBackendStatus(`Backend connected • ${modelReady}`);
+        }
+      } catch {
+        if (mounted) {
+          setBackendStatus('Backend disconnected');
+        }
+      }
+    };
+
+    checkHealth();
+    return () => {
+      mounted = false;
+    };
+  }, []);
+
   useEffect(() => {
     if (isProcessing) {
       const interval = setInterval(() => {
         setProcessStep((prev) => {
-          if (prev < PROCESSING_STEPS.length - 1) {
+          if (prev < PROCESSING_STEPS.length - 2) {
             return prev + 1;
           }
-          clearInterval(interval);
           return prev;
         });
       }, 1200);
@@ -65,30 +83,108 @@ export default function App() {
     }
   }, [isProcessing]);
 
-  // Auto-transition to results
-  useEffect(() => {
-    if (isProcessing && processStep === PROCESSING_STEPS.length - 1) {
-      const timer = setTimeout(() => {
+  const handleStartScanner = () => setCurrentPage('brain');
+
+  const handleImageSelect = (file: File | null) => {
+    if (uploadedImageUrl) {
+      URL.revokeObjectURL(uploadedImageUrl);
+    }
+
+    if (!file) {
+      setUploadedImage(null);
+      setUploadedImageUrl(null);
+      return;
+    }
+
+    setUploadedImage(file);
+    setUploadedImageUrl(URL.createObjectURL(file));
+    setErrorMessage(null);
+  };
+
+  const handlePdfSelect = (file: File | null) => {
+    setUploadedPdf(file);
+    setErrorMessage(null);
+  };
+
+  const handleVerify = async () => {
+    if (!uploadedImage) {
+      setErrorMessage('Please upload a cargo X-ray image.');
+      return;
+    }
+
+    setErrorMessage(null);
+    setIsProcessing(true);
+    setProcessStep(0);
+
+    try {
+      const formData = new FormData();
+      formData.append('file', uploadedImage);
+
+      const response = await fetch(`${API_BASE_URL}/predict?conf=0.25`, {
+        method: 'POST',
+        body: formData,
+      });
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => null);
+        throw new Error(errorData?.detail ?? 'Prediction failed');
+      }
+
+      const data: PredictResponse = await response.json();
+
+      setProcessStep(PROCESSING_STEPS.length - 1);
+
+      const riskBand = data.risk_score >= 70 ? 'high' : data.risk_score >= 40 ? 'moderate' : data.risk_score > 0 ? 'low' : 'clear';
+      const insight =
+        riskBand === 'high'
+          ? 'High-risk detections found. Immediate analyst review is recommended before shipment clearance.'
+          : riskBand === 'moderate'
+            ? 'Moderate-risk anomalies detected. Secondary scan and declaration review are advised.'
+            : riskBand === 'low'
+              ? 'Low-risk detections found. Review declaration mismatch signals before final decision.'
+              : 'No prohibited detections found. Shipment appears clear based on current model output.';
+
+      const detections = data.detections.length
+        ? data.detections.map((det) => `${det.class} (${Math.round(det.confidence * 100)}% confidence)`)
+        : ['No prohibited items detected'];
+
+      setResult({
+        imageUrl: `data:image/png;base64,${data.annotated_image_base64}`,
+        riskScore: data.risk_score,
+        harmfulItems: data.num_threats,
+        detections,
+        insight,
+        backendFilename: data.filename,
+        documentName: uploadedPdf?.name ?? null,
+        flagged: data.flagged,
+      });
+
+      setTimeout(() => {
         setIsProcessing(false);
         setCurrentPage('results');
-      }, 1000);
-      return () => clearTimeout(timer);
-    }
-  }, [isProcessing, processStep]);
-
-  const handleStartScanner = () => setCurrentPage('brain');
-  const handleVerify = () => {
-    if (uploadedImage && uploadedPdf) {
-      setIsProcessing(true);
+      }, 800);
+    } catch (error) {
+      setIsProcessing(false);
       setProcessStep(0);
-    } else {
-      alert("Please upload both X-ray image and Declaration PDF.");
+      setErrorMessage(error instanceof Error ? error.message : 'Prediction failed');
     }
   };
+
   const handleReset = () => {
+    if (uploadedImageUrl) {
+      URL.revokeObjectURL(uploadedImageUrl);
+    }
     setUploadedImage(null);
+    setUploadedImageUrl(null);
     setUploadedPdf(null);
+    setResult(null);
+    setErrorMessage(null);
     setCurrentPage('landing');
+  };
+
+  const handleNewScan = () => {
+    setCurrentPage('brain');
+    setErrorMessage(null);
   };
 
   return (
@@ -110,22 +206,23 @@ export default function App() {
       <main className="flex-grow">
         <AnimatePresence mode="wait">
           {currentPage === 'landing' && (
-            <LandingPage key="landing" onStart={handleStartScanner} />
+            <LandingPage onStart={handleStartScanner} />
           )}
           {currentPage === 'brain' && (
             <BrainPage 
-              key="brain" 
               onVerify={handleVerify} 
               isProcessing={isProcessing}
               processStep={processStep}
               uploadedImage={uploadedImage}
-              setUploadedImage={setUploadedImage}
               uploadedPdf={uploadedPdf}
-              setUploadedPdf={setUploadedPdf}
+              onImageSelect={handleImageSelect}
+              onPdfSelect={handlePdfSelect}
+              errorMessage={errorMessage}
+              backendStatus={backendStatus}
             />
           )}
-          {currentPage === 'results' && (
-            <ResultsPage key="results" result={MOCK_RESULT} onNewScan={() => setCurrentPage('brain')} />
+          {currentPage === 'results' && result && (
+            <ResultsPage result={result} onNewScan={handleNewScan} />
           )}
         </AnimatePresence>
       </main>
@@ -220,18 +317,25 @@ function BrainPage({
   isProcessing, 
   processStep,
   uploadedImage,
-  setUploadedImage,
   uploadedPdf,
-  setUploadedPdf
+  onImageSelect,
+  onPdfSelect,
+  errorMessage,
+  backendStatus,
 }: { 
-  onVerify: () => void; 
+  onVerify: () => void | Promise<void>;
   isProcessing: boolean;
   processStep: number;
-  uploadedImage: string | null;
-  setUploadedImage: (s: string) => void;
-  uploadedPdf: string | null;
-  setUploadedPdf: (s: string) => void;
+  uploadedImage: File | null;
+  uploadedPdf: File | null;
+  onImageSelect: (file: File | null) => void;
+  onPdfSelect: (file: File | null) => void;
+  errorMessage: string | null;
+  backendStatus: string;
 }) {
+  const imageInputRef = useRef<HTMLInputElement>(null);
+  const pdfInputRef = useRef<HTMLInputElement>(null);
+
   return (
     <motion.div 
       initial={{ opacity: 0 }} 
@@ -246,6 +350,7 @@ function BrainPage({
         <div>
           <h2 className="text-3xl uppercase tracking-tighter">Scanner Brain</h2>
           <p className="text-sm text-gray-500">Input cargo telemetry for real-time analysis</p>
+          <p className="text-xs text-gray-400 mt-1">{backendStatus}</p>
         </div>
       </div>
 
@@ -253,8 +358,15 @@ function BrainPage({
         {/* Upload Box 1 */}
         <div 
           className={`border-dashed-custom p-12 flex flex-col items-center justify-center text-center transition-all cursor-pointer hover:bg-gray-50 ${uploadedImage ? 'border-blood-red bg-red-50' : ''}`}
-          onClick={() => setUploadedImage('uploaded')}
+          onClick={() => imageInputRef.current?.click()}
         >
+          <input
+            ref={imageInputRef}
+            type="file"
+            accept="image/*"
+            className="hidden"
+            onChange={(event) => onImageSelect(event.target.files?.[0] ?? null)}
+          />
           {uploadedImage ? (
             <CheckCircle2 className="w-12 h-12 text-blood-red mb-4" />
           ) : (
@@ -262,24 +374,38 @@ function BrainPage({
           )}
           <h3 className="font-bold mb-2">Upload Cargo X-ray Image</h3>
           <p className="text-xs text-gray-400">Supporting PIDray/CargoXray datasets</p>
-          {uploadedImage && <span className="mt-4 text-xs font-bold text-blood-red uppercase">File Ready</span>}
+          {uploadedImage && <span className="mt-4 text-xs font-bold text-blood-red uppercase">{uploadedImage.name}</span>}
         </div>
 
         {/* Upload Box 2 */}
         <div 
           className={`border-dashed-custom p-12 flex flex-col items-center justify-center text-center transition-all cursor-pointer hover:bg-gray-50 ${uploadedPdf ? 'border-blood-red bg-red-50' : ''}`}
-          onClick={() => setUploadedPdf('uploaded')}
+          onClick={() => pdfInputRef.current?.click()}
         >
+          <input
+            ref={pdfInputRef}
+            type="file"
+            accept="application/pdf"
+            className="hidden"
+            onChange={(event) => onPdfSelect(event.target.files?.[0] ?? null)}
+          />
           {uploadedPdf ? (
             <CheckCircle2 className="w-12 h-12 text-blood-red mb-4" />
           ) : (
             <FileText className="w-12 h-12 text-gray-300 mb-4" />
           )}
-          <h3 className="font-bold mb-2">Upload Declaration PDF</h3>
-          <p className="text-xs text-gray-400">Detect mismatches between declared and visible features</p>
-          {uploadedPdf && <span className="mt-4 text-xs font-bold text-blood-red uppercase">Document Ready</span>}
+          <h3 className="font-bold mb-2">Upload Declaration PDF (Optional)</h3>
+          <p className="text-xs text-gray-400">Attach declaration document if available for analyst context</p>
+          {uploadedPdf && <span className="mt-4 text-xs font-bold text-blood-red uppercase">{uploadedPdf.name}</span>}
         </div>
       </div>
+
+      {errorMessage && (
+        <div className="mb-8 bg-red-50 border border-red-100 text-blood-red px-5 py-3 text-sm font-medium flex items-center gap-2">
+          <AlertTriangle className="w-4 h-4" />
+          {errorMessage}
+        </div>
+      )}
 
       <div className="flex justify-center">
         <button 
@@ -333,6 +459,19 @@ function BrainPage({
 }
 
 function ResultsPage({ result, onNewScan }: { result: ScanResult; onNewScan: () => void }) {
+  const riskLabel = result.riskScore >= 70 ? 'CRITICAL' : result.riskScore >= 40 ? 'MODERATE' : result.riskScore > 0 ? 'LOW' : 'CLEAR';
+  const hasDocument = Boolean(result.documentName);
+
+  const handleDownloadReport = () => {
+    const reportBlob = new Blob([JSON.stringify(result, null, 2)], { type: 'application/json' });
+    const reportUrl = URL.createObjectURL(reportBlob);
+    const link = document.createElement('a');
+    link.href = reportUrl;
+    link.download = `ciibs-report-${Date.now()}.json`;
+    link.click();
+    URL.revokeObjectURL(reportUrl);
+  };
+
   return (
     <motion.div 
       initial={{ opacity: 0 }} 
@@ -347,7 +486,7 @@ function ResultsPage({ result, onNewScan }: { result: ScanResult; onNewScan: () 
         </div>
         <div className="flex items-center gap-3 bg-red-50 border border-red-100 px-6 py-3">
           <AlertTriangle className="text-blood-red w-6 h-6" />
-          <span className="text-2xl font-bold text-blood-red">{result.riskScore}% CRITICAL</span>
+          <span className="text-2xl font-bold text-blood-red">{result.riskScore}/100 {riskLabel}</span>
         </div>
       </div>
 
@@ -358,16 +497,11 @@ function ResultsPage({ result, onNewScan }: { result: ScanResult; onNewScan: () 
             <img 
               src={result.imageUrl} 
               alt="Cargo Scan" 
-              className="w-full h-auto grayscale contrast-125"
+              className="w-full h-auto"
               referrerPolicy="no-referrer"
             />
-            {/* Simulated Bounding Boxes */}
-            <div className="absolute top-[20%] left-[15%] w-[12%] h-[15%] border-4 border-blood-red animate-pulse-red" />
-            <div className="absolute top-[45%] left-[40%] w-[25%] h-[30%] border-4 border-blood-red animate-pulse-red" />
-            <div className="absolute top-[10%] right-[10%] w-[8%] h-[10%] border-4 border-blood-red animate-pulse-red" />
-            
             <div className="absolute bottom-4 left-4 bg-blood-red text-white text-[10px] px-2 py-1 font-bold uppercase">
-              Live AI Overlay Active
+              {result.flagged ? 'Live AI Overlay Active' : 'No Threat Overlays Detected'}
             </div>
           </div>
           
@@ -385,6 +519,24 @@ function ResultsPage({ result, onNewScan }: { result: ScanResult; onNewScan: () 
         {/* Sidebar Metrics */}
         <div className="space-y-6">
           <div className="bg-white border border-gray-100 p-6">
+            <h3 className="text-sm font-bold uppercase tracking-widest text-gray-400 mb-6">Risk Summary</h3>
+            <div className="space-y-3 text-sm font-mono">
+              <div className="flex justify-between">
+                <span className="opacity-50">Harmful Items:</span>
+                <span className="font-bold text-blood-red">{result.harmfulItems}</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="opacity-50">Risk Score:</span>
+                <span>{result.riskScore}/100</span>
+              </div>
+              <div className="flex justify-between">
+                <span className="opacity-50">Status:</span>
+                <span>{riskLabel}</span>
+              </div>
+            </div>
+          </div>
+
+          <div className="bg-white border border-gray-100 p-6">
             <h3 className="text-sm font-bold uppercase tracking-widest text-gray-400 mb-6">Detection List</h3>
             <ul className="space-y-4">
               {result.detections.map((item, i) => (
@@ -398,24 +550,38 @@ function ResultsPage({ result, onNewScan }: { result: ScanResult; onNewScan: () 
 
           <div className="bg-charcoal text-white p-6">
             <h3 className="text-sm font-bold uppercase tracking-widest text-white opacity-50 mb-4">Shipment Metadata</h3>
-            <div className="space-y-3 text-xs font-mono">
-              <div className="flex justify-between">
-                <span className="opacity-50">Origin:</span>
-                <span>Port of Singapore</span>
+            {hasDocument ? (
+              <div className="space-y-3 text-xs font-mono">
+                <div className="flex justify-between">
+                  <span className="opacity-50">Scan File:</span>
+                  <span className="truncate max-w-[180px] text-right" title={result.backendFilename}>{result.backendFilename}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="opacity-50">Declaration:</span>
+                  <span className="truncate max-w-[180px] text-right" title={result.documentName ?? 'No Doc Attached'}>{result.documentName}</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="opacity-50">Origin:</span>
+                  <span>Port of Singapore</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="opacity-50">Carrier:</span>
+                  <span>Global Logistics Corp</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="opacity-50">Declared:</span>
+                  <span>Textile Machinery</span>
+                </div>
+                <div className="flex justify-between">
+                  <span className="opacity-50">Weight:</span>
+                  <span>12,450 KG</span>
+                </div>
               </div>
-              <div className="flex justify-between">
-                <span className="opacity-50">Carrier:</span>
-                <span>Global Logistics Corp</span>
+            ) : (
+              <div className="min-h-[140px] flex items-center justify-center border border-white/20 bg-white/5 text-sm font-bold uppercase tracking-widest">
+                No Document Attached
               </div>
-              <div className="flex justify-between">
-                <span className="opacity-50">Declared:</span>
-                <span>Textile Machinery</span>
-              </div>
-              <div className="flex justify-between">
-                <span className="opacity-50">Weight:</span>
-                <span>12,450 KG</span>
-              </div>
-            </div>
+            )}
           </div>
         </div>
       </div>
@@ -428,7 +594,10 @@ function ResultsPage({ result, onNewScan }: { result: ScanResult; onNewScan: () 
         >
           <RefreshCw className="w-4 h-4" /> New Inspection
         </button>
-        <button className="flex items-center gap-2 bg-blood-gradient text-white px-8 py-3 font-bold uppercase tracking-widest hover:shadow-lg transition-all">
+        <button
+          onClick={handleDownloadReport}
+          className="flex items-center gap-2 bg-blood-gradient text-white px-8 py-3 font-bold uppercase tracking-widest hover:shadow-lg transition-all"
+        >
           <Download className="w-4 h-4" /> Download Security Report
         </button>
       </div>
