@@ -21,3 +21,11 @@ API documentation: `http://localhost:8000/docs`
 
 - `GET /` - Welcome message
 - `GET /health` - Health check
+- `POST /predict` - Run threat detection on uploaded image
+
+### Predict Example
+
+```bash
+curl -X POST "http://localhost:8000/predict?conf=0.25" \
+   -F "file=@/path/to/xray.png"
+```
