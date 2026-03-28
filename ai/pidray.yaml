@@ -3,7 +3,7 @@
 
 path: C:/hackathon/tesseract/datasets/pidray
 train: images/train
-val: images/val
+val: images/test
 
 nc: 12
 names:
